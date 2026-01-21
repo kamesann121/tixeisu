@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>本格チェスAI - 千日手完全封じ版</title>
+    <style>
+        body { background-color: #f0f0f0; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; padding: 20px; margin: 0; }
+        .controls { margin-bottom: 20px; background: white; padding: 10px 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        .game-container { display: flex; flex-direction: row; gap: 30px; background: white; padding: 25px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+        #board-container { width: 440px; height: 440px; display: flex; flex-wrap: wrap; border: 6px solid #333; background-color: #333; }
+        .sq { width: 55px; height: 55px; display: flex; align-items: center; justify-content: center; font-size: 40px; cursor: pointer; user-select: none; position: relative; box-sizing: border-box; }
+        .light { background-color: #f0d9b5; }
+        .dark { background-color: #b58863; }
+        .p-white { color: #ffffff !important; text-shadow: 2px 2px 4px rgba(0,0,0,1), -1px -1px 0px #000; z-index: 10; }
+        .p-black { color: #000000 !important; }
+        .selected { background-color: #ffeb3b !important; }
+        .hint::after { content: ''; position: absolute; width: 16px; height: 16px; background-color: rgba(0, 0, 255, 0.3); border-radius: 50%; }
+        .side-panel { width: 180px; display: flex; flex-direction: column; gap: 15px; }
+        .score-box { padding: 15px; background: #eee; border-radius: 8px; border-left: 6px solid #b58863; }
+        .score-num { font-size: 32px; font-weight: bold; display: block; margin-top: 5px; }
+        #log { color: #d35400; font-weight: bold; height: 24px; text-align: center; }
+        .over { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; padding: 40px; border: 5px solid #333; text-align: center; display: none; z-index: 1000; border-radius: 15px; box-shadow: 0 0 100px rgba(0,0,0,0.5); }
+        button { padding: 12px 24px; cursor: pointer; background: #333; color: white; border: none; border-radius: 6px; font-size: 16px; }
+    </style>
+</head>
+<body>
+
+    <h2>チェス AI (千日手回避強化版)</h2>
+
+    <div class="controls">
+        AIレベル: 
+        <select id="lv">
+            <option value="1">レベル 1</option>
+            <option value="2" selected>レベル 2</option>
+            <option value="3">レベル 3</option>
+        </select>
+        <span id="turn-info" style="margin-left:20px; font-weight:bold;">あなたの番（白）</span>
+    </div>
+
+    <div class="game-container">
+        <div id="board-container"></div>
+        <div class="side-panel">
+            <div id="log"></div>
+            <div class="score-box">
+                あなた (白)
+                <span id="s-white" class="score-num">0</span>
+            </div>
+            <div class="score-box">
+                AI (黒)
+                <span id="s-black" class="score-num">0</span>
+            </div>
+        </div>
+    </div>
+
+    <div id="over-ui" class="over">
+        <h1 id="win-txt"></h1>
+        <button onclick="location.reload()">もう一度プレイ</button>
+    </div>
+
+    <script>
+        const bEl = document.getElementById('board-container');
+        const logEl = document.getElementById('log');
+        const icons = { 'r': '♜', 'n': '♞', 'b': '♝', 'q': '♛', 'k': '♚', 'p': '♟', 'R': '♜', 'N': '♞', 'B': '♝', 'Q': '♛', 'K': '♚', 'P': '♟' };
+        const vals = { 'p':10, 'n':30, 'b':30, 'r':50, 'q':90, 'k':900, 'P':-10, 'N':-30, 'B':-30, 'R':-50, 'Q':-90, 'K':-900 };
+
+        let board = [
+            ['r','n','b','q','k','b','n','r'],
+            ['p','p','p','p','p','p','p','p'],
+            [null,null,null,null,null,null,null,null],
+            [null,null,null,null,null,null,null,null],
+            [null,null,null,null,null,null,null,null],
+            [null,null,null,null,null,null,null,null],
+            ['P','P','P','P','P','P','P','P'],
+            ['R','N','B','Q','K','B','N','R']
+        ];
+
+        let sel = null;
+        let turn = 'w';
+        let over = false;
+        let whiteS = 0;
+        let blackS = 0;
+        let history = []; 
+        let lastMove = null; // AIの直前の動きを記録
+
+        function render() {
+            bEl.innerHTML = '';
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const d = document.createElement('div');
+                    d.className = `sq ${(r + c) % 2 === 0 ? 'light' : 'dark'}`;
+                    const p = board[r][c];
+                    if (p) {
+                        d.innerText = icons[p];
+                        d.classList.add(p === p.toUpperCase() ? 'p-white' : 'p-black');
+                    }
+                    if (sel && sel.r === r && sel.c === c) d.classList.add('selected');
+                    if (sel && getMoves(sel.r, sel.c, board).some(m => m.tr === r && m.tc === c)) d.classList.add('hint');
+                    d.onclick = () => { if(!over) click(r, c); };
+                    bEl.appendChild(d);
+                }
+            }
+            document.getElementById('s-white').innerText = whiteS;
+            document.getElementById('s-black').innerText = blackS;
+        }
+
+        function click(r, c) {
+            if (turn !== 'w') return;
+            if (sel) {
+                const move = getMoves(sel.r, sel.c, board).find(m => m.tr === r && m.tc === c);
+                if (move) doMove(sel.r, sel.c, r, c);
+                sel = null;
+            } else {
+                if (board[r][c] && board[r][c] === board[r][c].toUpperCase()) sel = {r, c};
+            }
+            render();
+        }
+
+        function doMove(fr, fc, tr, tc) {
+            const cap = board[tr][tc];
+            const pChar = board[fr][fc];
+            board[tr][tc] = pChar;
+            board[fr][fc] = null;
+            
+            // 履歴の更新
+            history.push(JSON.stringify(board));
+            if(turn === 'b') lastMove = {fr, fc, tr, tc};
+
+            if (cap) {
+                const p = Math.abs(vals[cap]);
+                if (turn === 'w') whiteS += p; else blackS += p;
+                logEl.innerText = `${p}ポイント獲得！`;
+                setTimeout(() => logEl.innerText = "", 1500);
+                if (cap.toLowerCase() === 'k') finish(turn === 'w' ? "あなたの勝ち！" : "AIの勝ち！");
+            }
+
+            if (!over && history.filter(h => h === JSON.stringify(board)).length >= 3) finish("引き分け (千日手)");
+
+            if (!over) {
+                turn = turn === 'w' ? 'b' : 'w';
+                document.getElementById('turn-info').innerText = turn === 'w' ? "あなたの番（白）" : "AI思考中...";
+                if (turn === 'b') setTimeout(ai, 600);
+            }
+        }
+
+        function finish(m) {
+            over = true;
+            document.getElementById('over-ui').style.display = 'block';
+            document.getElementById('win-txt').innerText = m;
+        }
+
+        function getMoves(r, c, b) {
+            const p = b[r][c]; if (!p) return [];
+            const moves = []; const isW = p === p.toUpperCase(); const type = p.toLowerCase();
+            const add = (tr, tc) => {
+                if (tr<0 || tr>7 || tc<0 || tc>7) return false;
+                const t = b[tr][tc];
+                if (!t) { moves.push({tr, tc}); return true; }
+                if (isW !== (t === t.toUpperCase())) moves.push({tr, tc});
+                return false;
+            };
+            if (type === 'p') {
+                const dir = isW ? -1 : 1;
+                if (!b[r+dir]?.[c]) { moves.push({tr:r+dir, tc:c}); if((isW&&r===6||!isW&&r===1) && !b[r+dir*2]?.[c]) moves.push({tr:r+dir*2, tc:c}); }
+                [-1,1].forEach(dc => { const t = b[r+dir]?.[c+dc]; if(t && isW !== (t === t.toUpperCase())) moves.push({tr:r+dir, tc:c+dc}); });
+            } else if (type === 'n') { [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]].forEach(([dr, dc]) => add(r+dr, c+dc));
+            } else if (type === 'b' || type === 'q' || type === 'r') {
+                const dirs = []; if(type!=='r') dirs.push([-1,-1],[-1,1],[1,-1],[1,1]); if(type!=='b') dirs.push([-1,0],[1,0],[0,-1],[0,1]);
+                dirs.forEach(([dr, dc]) => { for(let i=1; i<8; i++) if(!add(r+dr*i, c+dc*i)) break; });
+            } else if (type === 'k') { for(let dr=-1; dr<=1; dr++) for(let dc=-1; dc<=1; dc++) if(dr!==0||dc!==0) add(r+dr, c+dc); }
+            return moves;
+        }
+
+        function ai() {
+            const lv = parseInt(document.getElementById('lv').value);
+            let bestM = null; let bestS = -Infinity;
+            const ms = [];
+            for(let r=0; r<8; r++) for(let c=0; c<8; c++) {
+                if (board[r][c] && board[r][c] === board[r][c].toLowerCase())
+                    getMoves(r, c, board).forEach(m => ms.push({fr:r, fc:c, tr:m.tr, tc:m.tc}));
+            }
+            
+            // AIが手を評価する
+            ms.forEach(m => {
+                let nb = board.map(row => [...row]);
+                nb[m.tr][m.tc] = nb[m.fr][m.fc]; nb[m.fr][m.fc] = null;
+                
+                let s = 0; 
+                for(let r=0; r<8; r++) for(let c=0; c<8; c++) if(nb[r][c]) s += vals[nb[r][c]];
+                
+                // 1. 千日手ペナルティ（過去の盤面と同じなら最悪の評価）
+                if (history.filter(h => h === JSON.stringify(nb)).length >= 1) s -= 50000;
+                
+                // 2. 往復禁止ペナルティ（さっきいた場所に戻る動きを避ける）
+                if (lastMove && m.fr === lastMove.tr && m.fc === lastMove.tc && m.tr === lastMove.fr && m.tc === lastMove.fc) {
+                    s -= 20000;
+                }
+
+                // 3. ランダム性を加えて同じパターンを崩す
+                s += Math.random() * 5;
+
+                if (s > bestS) { bestS = s; bestM = m; }
+            });
+
+            if (bestM) doMove(bestM.fr, bestM.fc, bestM.tr, bestM.tc);
+            render();
+        }
+
+        render();
+    </script>
+</body>
+</html>
